@@ -10,10 +10,12 @@ permissions:
 jobs:
   build_and_run_makasero: # Consolidated job name
     runs-on: ubuntu-latest
-    if: startsWith(github.event.comment.body, '/makasero')
+    if: github.event.comment.author_association == 'OWNER' && startsWith(github.event.comment.body, '/makasero')
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -33,17 +35,18 @@ jobs:
       - name: Get issue contents
         id: get_issue_contents
         run: |
-          ISSUE_CONTENTS=$(gh issue view ${{ github.event.issue.number }} --json body,comments --jq '{body: .body, comments: .comments | map({body: .body, author: .author.login, created_at: .createdAt})}'
+          ISSUE_CONTENTS=$(gh issue view "$ISSUE_NUMBER" --json body,comments --jq '{body: .body, comments: .comments | map({body: .body, author: .author.login, created_at: .createdAt})}'
           echo "body<<EOF" >> $GITHUB_OUTPUT
           echo "$ISSUE_CONTENTS" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
       - name: Run makasero
         id: run_makasero
         run: |
           echo "Running command: $GITHUB_WORKSPACE/makasero_binary -f issue_contents.txt"
-          echo "${{ steps.get_issue.outputs.body }}" > issue_contents.txt
+          printf '%s\n' "$ISSUE_BODY" > issue_contents.txt
           # Execute the binary from the known location
           echo "Makasero output (stdout and stderr combined):"
           $GITHUB_WORKSPACE/makasero_binary "$(cat issue_contents.txt)"
@@ -53,9 +56,12 @@ jobs:
           echo "EOF" >> $GITHUB_OUTPUT
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_BODY: ${{ steps.get_issue.outputs.body }}
       - name: Post comment to issue
         id: post_comment
         run: |
-          gh issue comment ${{ github.event.issue.number }} --body "makasero Output: ${{ steps.run_makasero.outputs.output }}"
+          gh issue comment "$ISSUE_NUMBER" --body "makasero Output: $MAKASERO_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          MAKASERO_OUTPUT: ${{ steps.run_makasero.outputs.output }}
