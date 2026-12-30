@@ -16,9 +16,6 @@ on:
     
   pull_request:
     types: [labeled]
-    
-  issue_comment:
-    types: [created]
 
 permissions:
   contents: read
@@ -33,38 +30,14 @@ jobs:
     if: |
       (github.event_name == 'workflow_dispatch') ||
       (github.event_name == 'issues' && github.event.label.name == 'test-llm') ||
-      (github.event_name == 'pull_request' && github.event.label.name == 'test-llm') ||
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/test-llm'))
+      (github.event_name == 'pull_request' && github.event.label.name == 'test-llm')
       
     steps:
-      - name: Extract custom prompt from comment
-        if: github.event_name == 'issue_comment'
-        id: extract_prompt
-        run: |
-          comment="${{ github.event.comment.body }}"
-          if [[ "$comment" =~ /test-llm[[:space:]]+(.+) ]]; then
-            echo "custom_prompt=${BASH_REMATCH[1]}" >> $GITHUB_OUTPUT
-          else
-            echo "custom_prompt=Hello, AI. Please call the complete function." >> $GITHUB_OUTPUT
-          fi
-          
-      - name: Determine branch to checkout
-        id: branch
-        run: |
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            echo "branch=${{ github.event.pull_request.head.ref }}" >> $GITHUB_OUTPUT
-          elif [[ "${{ github.event_name }}" == "issue_comment" && "${{ github.event.issue.pull_request }}" != "" ]]; then
-            echo "branch=refs/pull/${{ github.event.issue.number }}/head" >> $GITHUB_OUTPUT
-          elif [[ "${{ inputs.branch }}" != "" ]]; then
-            echo "branch=${{ inputs.branch }}" >> $GITHUB_OUTPUT
-          else
-            echo "branch=${{ github.ref }}" >> $GITHUB_OUTPUT
-          fi
-          
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.branch.outputs.branch }}
+          ref: ${{ github.event.pull_request.head.sha || inputs.branch || github.ref }}
+          persist-credentials: false
           
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -84,15 +57,8 @@ jobs:
       - name: Test basic LLM interaction
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TEST_PROMPT: ${{ inputs.test_prompt || 'Hello, AI. Please call the complete function.' }}
         run: |
-          if [[ "${{ github.event_name }}" == "issue_comment" ]]; then
-            TEST_PROMPT="${{ steps.extract_prompt.outputs.custom_prompt }}"
-          elif [[ "${{ inputs.test_prompt }}" != "" ]]; then
-            TEST_PROMPT="${{ inputs.test_prompt }}"
-          else
-            TEST_PROMPT="Hello, AI. Please call the complete function."
-          fi
-          
           echo "Testing with prompt: $TEST_PROMPT"
           
           echo "=== Test 1: Basic Interaction ==="
@@ -120,45 +86,34 @@ jobs:
           echo "All LLM integration tests completed successfully!"
           
       - name: Format session history for comment
-        id: format_session
         run: |
           if [ -f ".makasero/sessions/test_session.json" ]; then
-            echo "SESSION_EXISTS=true" >> $GITHUB_OUTPUT
-            
-            # Use external Go script for better maintainability
             go run .github/scripts/format-session.go > session_output.md
-            
-            # Enhanced security: properly escape multiline output
-            {
-              echo 'SESSION_CONTENT<<EOF'
-              cat session_output.md | sed 's/$//'
-              echo 'EOF'
-            } >> $GITHUB_OUTPUT
-          else
-            echo "SESSION_EXISTS=false" >> $GITHUB_OUTPUT
-            echo 'SESSION_CONTENT=セッション履歴が見つかりませんでした。' >> $GITHUB_OUTPUT
           fi
           
       - name: Comment test results on issue/PR
         if: github.event_name != 'workflow_dispatch'
         uses: actions/github-script@v7
+        env:
+          TESTED_REF: ${{ github.event.pull_request.head.ref || github.ref }}
+          TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         with:
           script: |
             const issueNumber = context.issue?.number || context.payload.pull_request?.number;
             if (issueNumber) {
-              const sessionExists = '${{ steps.format_session.outputs.SESSION_EXISTS }}' === 'true';
-              const sessionContent = `${{ steps.format_session.outputs.SESSION_CONTENT }}`;
+              const fs = require('fs');
+              const sessionExists = fs.existsSync('session_output.md');
               
               let body = `✅ LLM統合テスト完了
               
-              **ブランチ**: \`${{ steps.branch.outputs.branch }}\`
-              **コミット**: \`${{ github.sha }}\`
+              **ブランチ**: \`${process.env.TESTED_REF}\`
+              **コミット**: \`${process.env.TESTED_SHA}\`
               **テスト**: 基本的な対話、関数呼び出し、セッション永続化、セッション履歴検証
               
               すべてのテストが正常に完了しました！ ✨`;
               
               if (sessionExists) {
-                body += `\n\n${sessionContent}`;
+                body += `\n\n${fs.readFileSync('session_output.md', 'utf8')}`;
               } else {
                 body += '\n\n⚠️ セッション履歴が利用できません。';
               }
